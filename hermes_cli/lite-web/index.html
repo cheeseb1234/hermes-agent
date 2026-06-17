@@ -1,0 +1,919 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<title>Hermes</title>
+<style>
+/* ─── Reset & Variables ─── */
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#0d1117; --bg2:#161b22; --bg3:#1c2333;
+  --border:#30363d; --text:#e6edf3; --text2:#8b949e; --text3:#6e7681;
+  --accent:#58a6ff; --accent2:#1f6feb; --green:#3fb950; --red:#f85149;
+  --yellow:#d29922; --orange:#d1570b;
+  --font:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;
+  --mono:'JetBrains Mono','SF Mono','Fira Code','Cascadia Code',monospace;
+  --sidebar-w:260px; --radius:6px;
+}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);font:14px/1.5 var(--font);}
+
+/* ─── Layout ─── */
+#app{display:flex;height:100vh}
+#sidebar{width:var(--sidebar-w);min-width:var(--sidebar-w);background:var(--bg2);border-right:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden;transition:width .2s ease,min-width .2s ease}
+#sidebar.collapsed{width:40px;min-width:40px}
+#sidebar.collapsed #sidebar-header h1,
+#sidebar.collapsed #session-list,
+#sidebar.collapsed #new-chat-btn{display:none}
+#sidebar.collapsed #sidebar-header{justify-content:center;padding:12px 0}
+#main{flex:1;display:flex;flex-direction:column;overflow:hidden;transition:margin-right .2s ease}
+#main.terminal-open{margin-right:420px}
+
+/* ─── Sidebar ─── */
+#sidebar-header{padding:12px 14px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:6px}
+#sidebar-header h1{font-size:15px;font-weight:600;letter-spacing:-.02em;flex:1}
+#sidebar-toggle{background:none;border:none;color:var(--text3);cursor:pointer;font-size:16px;padding:2px 4px;border-radius:4px;line-height:1}
+#sidebar-toggle:hover{color:var(--text);background:var(--bg3)}
+#new-chat-btn{background:var(--accent2);color:#fff;border:none;border-radius:var(--radius);padding:4px 10px;font-size:12px;cursor:pointer;font-weight:500;white-space:nowrap}
+#new-chat-btn:hover{filter:brightness(1.2)}
+#session-list{flex:1;overflow-y:auto;padding:6px 0}
+.session-item{padding:8px 14px;cursor:pointer;border:1px solid transparent;border-left:3px solid transparent;border-radius:var(--radius);transition:background .1s;margin:1px 6px}
+.session-item:hover{background:var(--bg3)}
+.session-item.active{background:var(--bg3);border-color:var(--accent);border-left-color:var(--accent);border-left-width:3px}
+.session-item.recent-24h{border-color:rgba(63,185,80,.35);border-left-color:var(--green);border-left-width:3px}
+.session-item.active.recent-24h{border-color:var(--accent);border-left-color:var(--accent)}
+.session-item.pinned{border-color:rgba(210,153,34,.5);border-left-color:var(--yellow);border-left-width:3px}
+.session-item.active.pinned{border-color:var(--accent);border-left-color:var(--accent)}
+.session-item .sess-title{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:6px}
+.sess-display-id{font-family:var(--mono);font-size:10px;color:var(--text3);min-width:48px;flex-shrink:0}
+.pin-btn{cursor:pointer;font-size:11px;margin-left:auto;opacity:0.4;transition:opacity .15s;flex-shrink:0;line-height:1;padding:0 2px}
+.session-item:hover .pin-btn{opacity:0.8}
+.session-item.pinned .pin-btn{opacity:1}
+.pin-btn:hover{opacity:1 !important}
+.session-item .sess-preview{font-size:11px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.session-item .sess-meta{font-size:10px;color:var(--text3);margin-top:2px;display:flex;gap:8px}
+.status-dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex-shrink:0}
+.status-dot.idle{background:var(--green)}
+.status-dot.running{background:var(--yellow);animation:pulse 1.5s infinite}
+.status-dot.error{background:var(--red)}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+
+/* ─── Chat ─── */
+#chat-header{padding:10px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text2);min-height:41px}
+#chat-header .model-badge{background:var(--bg3);padding:2px 8px;border-radius:4px;font-size:11px;font-family:var(--mono);color:var(--accent)}
+#chat-header .chat-status{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--text3);margin-left:auto}
+#chat-header .chat-status .status-emoji{font-size:12px}
+#chat-header .chat-status .status-label{font-family:var(--mono)}
+#messages{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
+#messages:empty::after{content:'Select a session or start a new chat';display:block;text-align:center;color:var(--text3);padding:40px 20px;font-size:14px}
+.msg{padding:8px 12px;border-radius:var(--radius);max-width:85%;line-height:1.6}
+.msg.user{background:var(--accent2);color:#fff;align-self:flex-end}
+.msg.assistant{background:var(--bg3);align-self:flex-start}
+.msg.system{background:transparent;color:var(--text2);font-size:12px;text-align:center;align-self:center;max-width:100%}
+.msg pre{background:#000;padding:8px 10px;border-radius:4px;overflow-x:auto;font-size:12px;font-family:var(--mono);margin:6px 0}
+.msg code{font-family:var(--mono);font-size:.9em;background:rgba(255,255,255,.08);padding:1px 4px;border-radius:3px}
+.msg pre code{background:none;padding:0;border-radius:0}
+.msg p{margin:4px 0}
+.msg p:first-child{margin-top:0}
+.msg p:last-child{margin-bottom:0}
+.msg ul,.msg ol{margin:4px 0;padding-left:20px}
+
+/* ─── Tool Cards ─── */
+.tool-call{margin:4px 0;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);font-size:12px;overflow:hidden}
+.tool-call .tool-header{padding:4px 8px;display:flex;align-items:center;gap:6px;border-bottom:1px solid var(--border);font-family:var(--mono);color:var(--accent)}
+.tool-call .tool-header .tool-icon{width:14px;height:14px}
+.tool-call .tool-header .tool-status{color:var(--text3);margin-left:auto;font-size:11px}
+.tool-call .tool-header .tool-status.done{color:var(--green)}
+.tool-call .tool-body{padding:6px 8px;font-size:12px;color:var(--text2);max-height:200px;overflow-y:auto}
+.tool-call .tool-body pre{font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-all}
+
+/* ─── Composer ─── */
+#composer{padding:10px 16px;border-top:1px solid var(--border)}
+#composer-inner{display:flex;gap:8px;align-items:flex-end}
+#composer-inner textarea{flex:1;background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:8px 10px;color:var(--text);font:13px/1.4 var(--font);resize:none;min-height:36px;max-height:160px;outline:none;transition:border-color .15s}
+#composer-inner textarea:focus{border-color:var(--accent)}
+#composer-inner textarea::placeholder{color:var(--text3)}
+#send-btn{background:var(--accent);color:#fff;border:none;border-radius:var(--radius);padding:8px 16px;cursor:pointer;font-size:13px;font-weight:500;white-space:nowrap;transition:background .15s}
+#send-btn:hover{filter:brightness(1.15)}
+#send-btn:disabled{background:var(--text3);cursor:not-allowed;filter:none}
+
+/* ─── Status Bar ─── */
+#status-bar{padding:4px 16px;border-top:1px solid var(--border);display:flex;align-items:center;gap:12px;font-size:11px;color:var(--text3);min-height:26px}
+#status-bar .status-indicator{display:flex;align-items:center;gap:4px}
+#status-bar .status-indicator .dot{width:6px;height:6px;border-radius:50%;background:var(--green)}
+#status-bar .status-indicator .dot.disconnected{background:var(--red)}
+#status-bar .model-info{font-family:var(--mono);font-size:10px;margin-left:auto}
+
+/* ─── Loading ─── */
+.loading{text-align:center;color:var(--text3);padding:20px;font-size:13px}
+
+/* ─── Terminal Panel ─── */
+#terminal-panel{position:fixed;top:0;right:0;width:420px;height:100vh;background:#000;border-left:1px solid var(--border);z-index:100;display:none;flex-direction:column;box-shadow:-4px 0 20px rgba(0,0,0,.5)}
+#terminal-panel.open{display:flex}
+#terminal-panel-header{display:flex;align-items:center;justify-content:space-between;padding:6px 10px;background:var(--bg3);border-bottom:1px solid var(--border);font-size:12px;color:var(--text2)}
+#terminal-panel-header button{background:none;border:none;color:var(--text3);cursor:pointer;font-size:14px;padding:2px 6px;border-radius:3px}
+#terminal-panel-header button:hover{color:var(--text);background:var(--bg)}
+#terminal-panel iframe{flex:1;border:none;width:100%;background:#000}
+#terminal-resize-handle{position:absolute;left:-4px;top:0;bottom:0;width:8px;cursor:col-resize;z-index:101}
+#terminal-resize-handle:hover{background:rgba(88,166,255,.3)}
+
+#term-btn{background:none;border:1px solid var(--border);color:var(--text3);cursor:pointer;font-size:11px;padding:1px 6px;border-radius:3px;font-family:var(--mono);margin-left:auto;margin-right:4px}
+#term-btn:hover{color:var(--text);border-color:var(--text2)}
+#term-btn.active{color:var(--accent);border-color:var(--accent)}
+
+#sidebar-toggle-btn{background:none;border:1px solid var(--border);color:var(--text3);cursor:pointer;font-size:11px;padding:1px 6px;border-radius:3px;margin-right:4px}
+#sidebar-toggle-btn:hover{color:var(--text);border-color:var(--text2)}
+
+/* ─── Scrollbar ─── */
+::-webkit-scrollbar{width:8px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--border);border-radius:4px}
+::-webkit-scrollbar-thumb:hover{background:var(--text3)}
+</style>
+</head>
+<body>
+<div id="app">
+
+  <!-- Sidebar -->
+  <aside id="sidebar">
+    <div id="sidebar-header">
+      <button id="sidebar-toggle" title="Toggle sidebar">☰</button>
+      <h1>Hermes</h1>
+      <button id="new-chat-btn">+ New</button>
+    </div>
+    <div id="session-list"></div>
+  </aside>
+
+  <!-- Main -->
+  <main id="main">
+    <div id="chat-header">
+      <span id="session-title">Select a session</span>
+      <span class="model-badge" id="model-badge"></span>
+      <span class="chat-status" id="chat-status">
+        <span class="status-emoji" id="status-emoji">●</span>
+        <span class="status-label" id="status-label">Ready</span>
+      </span>
+    </div>
+
+    <div id="messages"></div>
+
+    <div id="composer">
+      <div id="composer-inner">
+        <textarea id="input" rows="1" placeholder="Type a message..." disabled></textarea>
+        <button id="send-btn" disabled>Send</button>
+      </div>
+    </div>
+
+    <div id="status-bar">
+      <span class="status-indicator"><span class="dot" id="ws-dot"></span> <span id="ws-status">Connecting...</span></span>
+      <button id="sidebar-toggle-btn" title="Toggle sidebar">☰</button>
+      <button id="term-btn" title="Toggle terminal (Ctrl+`)">&gt;_</button>
+      <span class="model-info" id="status-model"></span>
+    </div>
+  </main>
+
+  <!-- Terminal Panel -->
+  <div id="terminal-panel">
+    <div id="terminal-resize-handle"></div>
+    <div id="terminal-panel-header">
+      <span>Terminal</span>
+      <button id="term-close-btn">✕</button>
+    </div>
+    <iframe id="term-iframe" src="/terminal/" sandbox="allow-scripts allow-same-origin"></iframe>
+  </div>
+
+</div>
+
+<script type="module">
+// ─── Markdown (minimal inline renderer, no deps) ───
+function renderMarkdown(text) {
+  if (!text) return '';
+  // Escape HTML
+  let s = text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  // Code blocks
+  s = s.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    return `<pre><code>${escapeHtml(code.trim())}</code></pre>`;
+  });
+  // Inline code
+  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+  // Bold/italic
+  s = s.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>');
+  s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/\*(.+?)\*/g, '<em>$1</em>');
+  // Links
+  s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank">$1</a>');
+  // Lists
+  s = s.replace(/^- (.+)$/gm, '<li>$1</li>');
+  s = s.replace(/(<li>.*<\/li>\n?)+/g, '<ul>$&</ul>');
+  // Paragraphs (double newlines)
+  s = s.replace(/\n\n/g, '</p><p>');
+  s = s.replace(/^(?!<[ou]l|<li|<pre|<p)(.+)$/gm, m => m.trim() ? `<p>${m.trim()}</p>` : '');
+  // Single newlines within paragraphs
+  s = s.replace(/<\/p>\n<p>/g, '<br>');
+  s = s.replace(/<\/p><p>/g, '<br>');
+  // Clean up empty paragraphs
+  s = s.replace(/<p><\/p>/g, '');
+  return s;
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// ─── State ───
+let ws = null;
+let rpcId = 1;
+const pending = new Map();  // id -> {resolve, reject}
+const eventListeners = new Map();  // type -> Set<fn>
+let activeSessionId = null;
+let activeDbSessionId = null;  // DB key for session list highlighting
+let sessions = [];  // {id, title, preview, status, running, ...}
+let sessionStatus = {};  // id -> 'idle'|'running'|'error'
+let messageHistory = [];  // current session's messages
+let currentTurnText = '';  // accumulating streaming message
+let currentToolCalls = [];  // tool calls in current turn
+let busySessions = new Set();  // set of in-memory session IDs that are processing
+function isBusy(sid) { return sid ? busySessions.has(sid) : false; }
+
+// Pinned sessions (persisted in localStorage)
+let pinnedOrder = JSON.parse(localStorage.getItem('pinnedOrder') || '[]');
+function isPinned(sid) { return pinnedOrder.includes(sid); }
+function togglePin(sid, event) {
+  if (event) { event.stopPropagation(); event.preventDefault(); }
+  const idx = pinnedOrder.indexOf(sid);
+  if (idx >= 0) pinnedOrder.splice(idx, 1);
+  else pinnedOrder.push(sid);
+  localStorage.setItem('pinnedOrder', JSON.stringify(pinnedOrder));
+  renderSessionList();
+}
+
+// Display ID map: oldest session = #000001, next = #000002, etc.
+function assignDisplayIds(sessions) {
+  const sorted = [...sessions].sort((a, b) => (a.started_at || 0) - (b.started_at || 0));
+  const map = {};
+  sorted.forEach((s, i) => { map[s.id] = String(i + 1).padStart(6, '0'); });
+  return map;
+}
+
+// DOM refs
+const $ = id => document.getElementById(id);
+const sessionListEl = $('session-list');
+const messagesEl = $('messages');
+const inputEl = $('input');
+const sendBtn = $('send-btn');
+const wsDot = $('ws-dot');
+const wsStatus = $('ws-status');
+const sessionTitle = $('session-title');
+const modelBadge = $('model-badge');
+const statusModel = $('status-model');
+const statusEmoji = $('status-emoji');
+const statusLabel = $('status-label');
+const newChatBtn = $('new-chat-btn');
+const sidebarToggle = $('sidebar-toggle');
+const sidebarToggleBtn = $('sidebar-toggle-btn');
+const sidebar = $('sidebar');
+const termBtn = $('term-btn');
+const termCloseBtn = $('term-close-btn');
+const termPanel = $('terminal-panel');
+const termIframe = $('term-iframe');
+const termHandle = $('terminal-resize-handle');
+let termOpen = false;
+
+// ─── WebSocket ───
+function getWsUrl() {
+  const token = window.__HERMES_SESSION_TOKEN__ || '';
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${location.host}/api/ws?token=${encodeURIComponent(token)}`;
+}
+
+function connect() {
+  if (ws) ws.close();
+  ws = new WebSocket(getWsUrl());
+  wsDot.className = 'dot disconnected';
+  wsStatus.textContent = 'Connecting...';
+
+  ws.onopen = () => {
+    wsDot.className = 'dot';
+    wsStatus.textContent = 'Connected';
+    inputEl.disabled = false;
+    sendBtn.disabled = false;
+    loadSessions();
+  };
+
+  ws.onclose = () => {
+    wsDot.className = 'dot disconnected';
+    wsStatus.textContent = 'Disconnected';
+    inputEl.disabled = true;
+    sendBtn.disabled = true;
+    setTimeout(connect, 3000);
+  };
+
+  ws.onerror = () => {
+    wsStatus.textContent = 'Error';
+  };
+
+  ws.onmessage = (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+
+    // JSON-RPC response
+    if (msg.id && pending.has(msg.id)) {
+      const p = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) p.reject(msg.error);
+      else p.resolve(msg.result);
+      return;
+    }
+
+    // Event notification
+    if (msg.method === 'event' && msg.params) {
+      const { type, payload, session_id } = msg.params;
+      handleEvent(type, payload || {}, session_id);
+    }
+  };
+}
+
+// ─── RPC ───
+function rpc(method, params = {}) {
+  return new Promise((resolve, reject) => {
+    const id = rpcId++;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ jsonrpc: '2.0', method, params, id }));
+    // Timeout after 30s
+    setTimeout(() => {
+      if (pending.has(id)) {
+        pending.delete(id);
+        reject(new Error(`RPC timeout: ${method}`));
+      }
+    }, 30000);
+  });
+}
+
+function onEvent(type, fn) {
+  if (!eventListeners.has(type)) eventListeners.set(type, new Set());
+  eventListeners.get(type).add(fn);
+}
+
+function handleEvent(type, payload, eventSessionId) {
+  const handlers = eventListeners.get(type);
+  if (handlers) handlers.forEach(fn => fn(payload));
+
+  // Filter streaming events by session_id: only process events for the
+  // currently active session. Events from a background session are silently
+  // dropped — the session.resume call on switch-back fetches fresh history.
+  // status.update is always processed (it's per-connection, not per-session).
+  if (type !== 'status.update' && eventSessionId && eventSessionId !== activeSessionId) {
+    return;
+  }
+
+  switch (type) {
+    case 'status.update':
+      handleStatusUpdate(payload);
+      break;
+    case 'thinking.delta':
+      break;  // silently absorbed for now
+    case 'message.delta':
+      handleMessageDelta(payload);
+      break;
+    case 'message.start':
+      handleMessageStart();
+      break;
+    case 'message.complete':
+      handleMessageComplete(payload);
+      break;
+    case 'tool.start':
+      handleToolStart(payload);
+      break;
+    case 'tool.complete':
+      handleToolComplete(payload);
+      break;
+    case 'error':
+      addSystemMessage(`Error: ${payload.message || 'Unknown error'}`);
+      break;
+  }
+}
+
+// ─── Session Management ───
+async function loadSessions() {
+  try {
+    const [hist, active] = await Promise.all([
+      rpc('session.list', { limit: 100 }),
+      rpc('session.active_list')
+    ]);
+
+    // Build map from active sessions (has running status)
+    const activeMap = {};
+    if (active && active.sessions) {
+      active.sessions.forEach(s => {
+        activeMap[s.session_key || s.id] = s;
+      });
+    }
+
+    // Start with historical sessions, overlaying active info
+    const mergedMap = {};
+    (hist.sessions || []).forEach(s => {
+      const live = activeMap[s.id];
+      mergedMap[s.id] = {
+        ...s,
+        resume_id: live?.session_key || s.id,  // use session_key for resume
+        status: live ? live.status : 'idle',
+        running: live ? live.running : false,
+        model: live ? live.model : '',
+        current: live ? live.current : false,
+      };
+    });
+
+    // Also include active-only sessions (not yet saved to DB but live in memory)
+    if (active && active.sessions) {
+      active.sessions.forEach(s => {
+        if (!mergedMap[s.id]) {
+          mergedMap[s.id] = {
+            id: s.id,
+            title: s.title || `Session ${(s.id || '').slice(0,8)}`,
+            preview: s.preview || '',
+            started_at: s.started_at || 0,
+            message_count: s.message_count || 0,
+            resume_id: s.session_key || s.id,  // use session_key for resume
+            status: s.status || 'idle',
+            running: s.running || false,
+            model: s.model || '',
+            current: s.current || false,
+          };
+        }
+      });
+    }
+
+    const merged = Object.values(mergedMap);
+    console.log('Sessions loaded:', merged.length, 'First ID:', merged[0]?.id, 'resume_id:', merged[0]?.resume_id);
+
+    sessions = merged;
+    sessionStatus = {};
+    merged.forEach(s => {
+      sessionStatus[s.id] = s.running ? 'running' : 'idle';
+    });
+
+    renderSessionList();
+
+    // Auto-select the current active session if none selected yet
+    if (!activeSessionId) {
+      const current = merged.find(s => s.current);
+      if (current) {
+        await activateSession(current.id);
+      } else if (merged.length > 0) {
+        // Fallback: select the most recent session
+        const sorted = [...merged].sort((a, b) => (b.started_at || 0) - (a.started_at || 0));
+        await activateSession(sorted[0].id);
+      }
+    }
+  } catch (e) {
+    console.error('Failed to load sessions:', e);
+  }
+}
+
+async function activateSession(sessionId, loadMessages = true) {
+  if (!sessionId) return;
+  console.log('activateSession called with:', sessionId);
+  // Use resume_id (session_key from active_list) if available, which matches DB
+  const sess = sessions.find(s => s.id === sessionId);
+  const resumeId = sess?.resume_id || sessionId;
+  activeSessionId = resumeId;
+  messageHistory = [];
+  currentTurnText = '';
+  currentToolCalls = [];
+
+  // Update header immediately (sess already found above)
+  sessionTitle.textContent = sess?.title || `Session ${sessionId.slice(0,8)}`;
+  modelBadge.textContent = sess?.model || '';
+  statusModel.textContent = sess?.model || '';
+  activeDbSessionId = sessionId;
+  updateChatStatus();
+  renderSessionList();
+  inputEl.disabled = false;
+  sendBtn.disabled = false;
+  inputEl.focus();
+
+  try {
+    // Resume loads session from DB or reuses live one — works for ALL sessions
+    const result = await rpc('session.resume', {
+      session_id: resumeId,
+      lazy: false
+    });
+    if (result) {
+      // IMPORTANT: session.resume returns the IN-MEMORY session_id (8-char hex key
+      // used in the gateway's _sessions dict). We MUST use this for prompt.submit
+      // and all subsequent RPCs — the DB session key (resumeId) won't work.
+      activeSessionId = result.session_id;
+      if (result.messages && result.messages.length) {
+        messageHistory = result.messages.map(m => ({
+          role: m.role,
+          text: m.text || m.content || '',
+          tool_calls: m.tool_calls || [],
+        }));
+      }
+      if (result.running) busySessions.add(result.session_id);
+      if (result.info?.model) {
+        modelBadge.textContent = result.info.model;
+        statusModel.textContent = result.info.model;
+      }
+      // Update session info from resume
+      if (result.title) {
+        sessionTitle.textContent = result.title;
+      }
+    }
+    renderMessages();
+  } catch (e) {
+    // Resume failed — session might not be in DB. Start fresh with a system message.
+    console.warn('Resume failed for', resumeId, ':', e.message || e);
+    addSystemMessage('Session loaded. Type a message to begin.');
+    renderMessages();
+  }
+}
+
+async function createSession() {
+  try {
+    const result = await rpc('session.create', {});
+    const sid = result.session_id;
+    activeSessionId = null;
+    await activateSession(sid);
+    inputEl.focus();
+  } catch (e) {
+    console.error('Failed to create session:', e);
+    addSystemMessage(`Failed to create session: ${e.message || e}`);
+  }
+}
+
+// ─── Event Handlers ───
+function handleStatusUpdate(payload) {
+  const kind = payload.kind;
+  const sid = activeSessionId;
+  if (kind === 'working') {
+    if (sid) busySessions.add(sid);
+    updateSessionRuntime(sid, true);
+    updateSendBtn();
+    updateChatStatus();
+  } else if (kind === 'idle') {
+    if (sid) busySessions.delete(sid);
+    updateSessionRuntime(sid, false);
+    updateSendBtn();
+    updateChatStatus();
+  }
+}
+
+function handleMessageStart() {
+  currentTurnText = '';
+  currentToolCalls = [];
+}
+
+function handleMessageDelta(payload) {
+  const text = payload.text || payload.rendered || '';
+  if (text) {
+    currentTurnText += text;
+    // Update the last assistant message or add one
+    const last = messageHistory[messageHistory.length - 1];
+    if (last && last.role === 'assistant' && last._streaming) {
+      last.text = currentTurnText;
+    } else {
+      messageHistory.push({ role: 'assistant', text: currentTurnText, _streaming: true, tool_calls: [] });
+    }
+    renderMessages();
+    scrollToBottom();
+  }
+}
+
+function handleMessageComplete(payload) {
+  const text = payload.text || payload.rendered || currentTurnText || '';
+  // Finalize the assistant message
+  const last = messageHistory[messageHistory.length - 1];
+  if (last && last.role === 'assistant' && last._streaming) {
+    last.text = text;
+    last._streaming = false;
+    last._streamToolCalls = (currentToolCalls || []).map(tc => ({...tc, done: true}));
+    if (last._streamToolCalls.length) {
+      if (!last.tool_calls) last.tool_calls = [];
+      last.tool_calls.push(...last._streamToolCalls);
+    }
+  } else {
+    // If no streaming message was set up
+    messageHistory.push({ role: 'assistant', text, _streaming: false, tool_calls: [...currentToolCalls] });
+  }
+
+  currentTurnText = '';
+  currentToolCalls = [];
+
+  // Add usage info as system message
+  if (payload.usage) {
+    const u = payload.usage;
+    const parts = [];
+    if (u.input_tokens) parts.push(`${u.input_tokens} in`);
+    if (u.output_tokens) parts.push(`${u.output_tokens} out`);
+    if (u.cost_usd) parts.push(`$${u.cost_usd.toFixed(4)}`);
+    if (u.duration_s) parts.push(`${u.duration_s.toFixed(1)}s`);
+    if (parts.length) addSystemMessage(`📊 ${parts.join(' · ')}`);
+  }
+
+  renderMessages();
+  scrollToBottom();
+  if (activeSessionId) busySessions.delete(activeSessionId);
+  updateSendBtn();
+  updateChatStatus();
+}
+
+function handleToolStart(payload) {
+  currentToolCalls.push({
+    name: payload.name || 'tool',
+    args: payload.args_text || '',
+    tool_id: payload.tool_id,
+    status: 'running',
+    done: false,
+    started_at: Date.now(),
+  });
+  renderMessages();
+  scrollToBottom();
+}
+
+function handleToolComplete(payload) {
+  const idx = currentToolCalls.findIndex(tc => tc.tool_id === payload.tool_id);
+  if (idx >= 0) {
+    currentToolCalls[idx].status = payload.error ? 'error' : 'done';
+    currentToolCalls[idx].result = payload.summary || payload.result_text || '';
+    currentToolCalls[idx].duration = payload.duration_s;
+    currentToolCalls[idx].done = true;
+    currentToolCalls[idx].error = payload.error;
+  }
+  renderMessages();
+  scrollToBottom();
+}
+
+function updateSessionRuntime(sessionId, running) {
+  sessionStatus[sessionId] = running ? 'running' : 'idle';
+  const s = sessions.find(s => s.id === sessionId);
+  if (s) {
+    s.running = running;
+    if (s.status === 'idle' && running) s.status = 'working';
+    if (s.status === 'working' && !running) s.status = 'idle';
+  }
+  renderSessionList();
+}
+
+// ─── UI Rendering ───
+function renderSessionList() {
+  if (!sessionListEl) return;
+
+  if (!sessions.length) {
+    sessionListEl.innerHTML = '<div class="loading">No sessions yet</div>';
+    return;
+  }
+
+  const now = Date.now() / 1000;
+  const dayAgo = now - 86400;
+  const displayIds = assignDisplayIds(sessions);
+
+  // Sort: pinned first (by pin order), then active session, then by started_at desc
+  const sorted = [...sessions].sort((a, b) => {
+    const aPinned = pinnedOrder.indexOf(a.id);
+    const bPinned = pinnedOrder.indexOf(b.id);
+    if (aPinned >= 0 && bPinned >= 0) return aPinned - bPinned;
+    if (aPinned >= 0) return -1;
+    if (bPinned >= 0) return 1;
+    if (a.id === activeDbSessionId) return -1;
+    if (b.id === activeDbSessionId) return 1;
+    return (b.started_at || 0) - (a.started_at || 0);
+  });
+
+  sessionListEl.innerHTML = sorted.map(s => {
+    const isActive = s.id === activeDbSessionId;
+    const pinned = isPinned(s.id);
+    const status = s.running ? 'running' : (s.status === 'error' ? 'error' : 'idle');
+    const preview = (s.preview || '').slice(0, 80);
+    const title = s.title || `Session ${(s.id || '').slice(0,8)}`;
+    const msgCount = s.message_count || 0;
+    const isRecent = (s.started_at || 0) >= dayAgo;
+    const displayId = displayIds[s.id] || '';
+    const cls = 'session-item' + (isActive ? ' active' : '') + (isRecent ? ' recent-24h' : '') + (pinned ? ' pinned' : '');
+
+    return `<div class="${cls}" data-id="${s.id}">
+      <div class="sess-title">
+        <span class="status-dot ${status}"></span>
+        <span class="sess-display-id">#${displayId}</span>
+        ${escapeHtml(title)}
+        <span class="pin-btn" data-pin="${s.id}">${pinned ? '📌' : '📍'}</span>
+      </div>
+      ${preview ? `<div class="sess-preview">${escapeHtml(preview)}</div>` : ''}
+      <div class="sess-meta">
+        <span>${msgCount} msgs</span>
+        ${s.model ? `<span>${escapeHtml(s.model)}</span>` : ''}
+      </div>
+    </div>`;
+  }).join('');
+
+  // Click handlers
+  sessionListEl.querySelectorAll('.session-item').forEach(el => {
+    el.addEventListener('click', () => {
+      const sid = el.dataset.id;
+      if (sid && sid !== activeSessionId) {
+        activateSession(sid);
+      }
+    });
+  });
+
+  // Pin button handlers
+  sessionListEl.querySelectorAll('.pin-btn').forEach(el => {
+    el.addEventListener('click', (e) => togglePin(el.dataset.pin, e));
+  });
+}
+
+function renderMessages() {
+  if (!messagesEl) return;
+
+  if (!messageHistory.length) {
+    messagesEl.innerHTML = '';
+    return;
+  }
+
+  messagesEl.innerHTML = messageHistory.map((msg, i) => {
+    if (msg.role === 'system') {
+      return `<div class="msg system">${msg.text}</div>`;
+    }
+
+    const content = msg._streaming
+      ? renderMarkdown(msg.text || '') + (msg.text ? '' : '<span class="cursor-blink">▊</span>')
+      : renderMarkdown(msg.text || '');
+
+    let toolHTML = '';
+    if (msg.tool_calls && msg.tool_calls.length) {
+      toolHTML = msg.tool_calls.map(tc => {
+        const statusIcon = tc.status === 'done' ? '✓' : tc.status === 'error' ? '✗' : '⟳';
+        const statusClass = tc.status === 'done' ? 'done' : '';
+        const duration = tc.duration ? `${tc.duration.toFixed(1)}s` : '';
+        return `<div class="tool-call">
+          <div class="tool-header">
+            <span class="tool-icon">🔧</span> ${escapeHtml(tc.name)}
+            <span class="tool-status ${statusClass}">${statusIcon} ${duration}</span>
+          </div>
+          ${tc.args ? `<div class="tool-body"><pre>${escapeHtml(tc.args.slice(0, 500))}</pre></div>` : ''}
+          ${tc.result ? `<div class="tool-body tool-result">${escapeHtml(tc.result.slice(0, 1000))}</div>` : ''}
+          ${tc.error ? `<div class="tool-body" style="color:var(--red)">${escapeHtml(tc.error)}</div>` : ''}
+        </div>`;
+      }).join('');
+    }
+
+    return `<div class="msg ${msg.role}">${content}${toolHTML}</div>`;
+  }).join('');
+}
+
+function addSystemMessage(text) {
+  messageHistory.push({ role: 'system', text });
+  renderMessages();
+  scrollToBottom();
+}
+
+function scrollToBottom() {
+  requestAnimationFrame(() => {
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  });
+}
+
+function updateSendBtn() {
+  sendBtn.disabled = isBusy(activeSessionId) || !ws || ws.readyState !== WebSocket.OPEN || !activeSessionId;
+}
+
+function updateChatStatus() {
+  if (isBusy(activeSessionId)) {
+    statusEmoji.textContent = '⟳';
+    statusEmoji.style.color = 'var(--yellow)';
+    statusLabel.textContent = 'Working...';
+  } else if (activeSessionId) {
+    statusEmoji.textContent = '●';
+    statusEmoji.style.color = 'var(--green)';
+    statusLabel.textContent = 'Ready';
+  } else {
+    statusEmoji.textContent = '○';
+    statusEmoji.style.color = 'var(--text3)';
+    statusLabel.textContent = 'Idle';
+  }
+}
+
+// ─── Composer ───
+async function sendMessage() {
+  const text = inputEl.value.trim();
+  if (!text || !activeSessionId || isBusy(activeSessionId)) return;
+
+  inputEl.value = '';
+  inputEl.style.height = 'auto';
+
+  // Add user message
+  messageHistory.push({ role: 'user', text });
+  renderMessages();
+  scrollToBottom();
+  busySessions.add(activeSessionId);
+  updateSendBtn();
+  updateChatStatus();
+
+  try {
+    // Remove streaming message placeholder if it exists
+    const last = messageHistory[messageHistory.length - 1];
+    if (last && last.role === 'assistant' && last._streaming) {
+      messageHistory.pop();
+    }
+    currentTurnText = '';
+    currentToolCalls = [];
+
+    await rpc('prompt.submit', { session_id: activeSessionId, text });
+    // Events will handle the rest through WebSocket
+  } catch (e) {
+    if (activeSessionId) busySessions.delete(activeSessionId);
+    updateSendBtn();
+    updateChatStatus();
+    addSystemMessage(`Error: ${e.message || 'Failed to send'}`);
+  }
+}
+
+// ─── Auto-resize textarea ───
+inputEl.addEventListener('input', () => {
+  inputEl.style.height = 'auto';
+  inputEl.style.height = Math.min(inputEl.scrollHeight, 160) + 'px';
+});
+
+inputEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendMessage();
+  }
+});
+
+sendBtn.addEventListener('click', sendMessage);
+
+newChatBtn.addEventListener('click', createSession);
+
+// ─── Sidebar Toggle ───
+function toggleSidebar() {
+  sidebar.classList.toggle('collapsed');
+}
+sidebarToggle.addEventListener('click', toggleSidebar);
+sidebarToggleBtn.addEventListener('click', toggleSidebar);
+
+// ─── Terminal Panel ───
+function toggleTerminal(show) {
+  if (show === undefined) show = !termOpen;
+  termOpen = show;
+  termPanel.classList.toggle('open', show);
+  termBtn.classList.toggle('active', show);
+  document.getElementById('main').classList.toggle('terminal-open', show);
+  // Terminal iframe keeps its state — no src refresh here
+}
+termBtn.addEventListener('click', () => toggleTerminal());
+termCloseBtn.addEventListener('click', () => toggleTerminal(false));
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === '`') {
+    e.preventDefault();
+    toggleTerminal();
+  }
+});
+
+// ─── Terminal Resize Handle ───
+let resizing = false;
+let startX, startW;
+termHandle.addEventListener('mousedown', (e) => {
+  resizing = true;
+  startX = e.clientX;
+  startW = parseInt(termPanel.style.width || '420');
+  document.body.style.cursor = 'col-resize';
+  document.body.style.userSelect = 'none';
+});
+document.addEventListener('mousemove', (e) => {
+  if (!resizing) return;
+  const newW = Math.max(250, Math.min(startW - (e.clientX - startX), window.innerWidth * 0.6));
+  termPanel.style.width = newW + 'px';
+  document.getElementById('main').style.marginRight = newW + 'px';
+});
+document.addEventListener('mouseup', () => {
+  if (!resizing) return;
+  resizing = false;
+  document.body.style.cursor = '';
+  document.body.style.userSelect = '';
+});
+
+// Poll for session status updates
+setInterval(async () => {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  try {
+    const active = await rpc('session.active_list');
+    if (active && active.sessions) {
+      active.sessions.forEach(s => {
+        updateSessionRuntime(s.id, s.running);
+        // Update session model info
+        const existing = sessions.find(x => x.id === s.id);
+        if (existing && s.model) existing.model = s.model;
+      });
+    }
+  } catch {
+    // Silent fail on poll
+  }
+}, 3000);
+
+// ─── Init ───
+connect();
+</script>
+</body>
+</html>

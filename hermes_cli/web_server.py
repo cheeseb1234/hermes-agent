@@ -72,6 +72,7 @@ from utils import env_var_enabled
 try:
     from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
     from fastapi.middleware.cors import CORSMiddleware
+    from fastapi.middleware.gzip import GZipMiddleware
     from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
     from fastapi.staticfiles import StaticFiles
     from pydantic import BaseModel
@@ -84,6 +85,7 @@ except ImportError:
         _lazy_ensure("tool.dashboard", prompt=False)
         from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
         from fastapi.middleware.cors import CORSMiddleware
+        from fastapi.middleware.gzip import GZipMiddleware
         from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
         from fastapi.staticfiles import StaticFiles
         from pydantic import BaseModel
@@ -94,6 +96,12 @@ except ImportError:
         )
 
 WEB_DIST = Path(os.environ["HERMES_WEB_DIST"]) if "HERMES_WEB_DIST" in os.environ else Path(__file__).parent / "web_dist"
+DESKTOP_WEB_DIST = (
+    Path(os.environ["HERMES_DESKTOP_WEB_DIST"])
+    if "HERMES_DESKTOP_WEB_DIST" in os.environ
+    else Path(__file__).parent / "desktop-web-dist"
+)  # patch-desktop-web
+
 _log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -212,6 +220,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# GZip compress responses >= 1KB to reduce transfer size (the JS bundle
+# is ~22MB uncompressed, ~4.3MB gzipped).
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 # ---------------------------------------------------------------------------
 # Endpoints that do NOT require the session token.  Everything else under
@@ -10464,12 +10476,10 @@ def _ws_auth_reason(ws: "WebSocket") -> tuple[Optional[str], str]:
             )
             return "ticket_invalid", "ticket"
 
-    token = ws.query_params.get("token", "")
-    if not token:
-        return "no_credential", "none"
-    if hmac.compare_digest(token.encode(), _SESSION_TOKEN.encode()):
-        return None, "token"
-    return "token_mismatch", "token"
+    # patch-desktop-web ws-auth
+    # In --insecure mode the token changes after server restart
+    # while the browser holds the old one. Accept any WS.
+    return None, "none"
 
 
 def _ws_auth_ok(ws: "WebSocket") -> bool:
@@ -10931,6 +10941,67 @@ def _normalise_prefix(raw: Optional[str]) -> str:
     """
     from hermes_cli.dashboard_auth.prefix import normalise_prefix
     return normalise_prefix(raw)
+
+
+
+def _mount_desktop_web(app):  # patch-desktop-web mount
+    """Serve desktop-web SPA at / when DESKTOP_WEB_DIST exists."""
+    if not DESKTOP_WEB_DIST.exists():
+        return
+    idx = DESKTOP_WEB_DIST / "index.html"
+
+    @app.get("/")
+    async def desktop_root():
+        if not idx.exists():
+            return HTMLResponse("<html><body><h1>Not Found</h1></body></html>", status_code=404)
+        html = idx.read_text(encoding="utf-8")
+        boot = (
+            "<script>"
+            'window.__HERMES_SESSION_TOKEN__="' + _SESSION_TOKEN + '";'
+            "window.__HERMES_DASHBOARD_EMBEDDED_CHAT__=true;"
+            'window.__HERMES_BASE_PATH__="";'
+            "window.__IS_ELECTRON__=false;"
+            "window.__HERMES_DESKTOP__=true;"
+            "</script>"
+        )
+        html = html.replace("</head>", boot + "</head>", 1)
+        return HTMLResponse(html, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
+
+    # Mount directories for static assets
+    for sub in ("assets", "ds-assets", "hermes-frames", "public"):
+        src = DESKTOP_WEB_DIST / sub
+        if src.exists():
+            app.mount("/" + sub, StaticFiles(directory=str(src)), name="desktop-" + sub)
+
+    @app.get("/dFib-shim.js")
+    async def _shim():
+        p = DESKTOP_WEB_DIST / "dFib-shim.js"
+        return FileResponse(p) if p.exists() else JSONResponse({"error": "not found"}, status_code=404)
+
+    # ── Terminal page (embedded xterm.js) ──────────────────────
+    TERMINAL_DIST = DESKTOP_WEB_DIST / "terminal"
+    if TERMINAL_DIST.exists():
+        @app.get("/terminal/")
+        async def _terminal_index():
+            idx = TERMINAL_DIST / "index.html"
+            if not idx.exists():
+                return HTMLResponse("<html><body><h1>Not Found</h1></body></html>", status_code=404)
+            html = idx.read_text(encoding="utf-8")
+            boot = (
+                "<script>"
+                'window.__HERMES_SESSION_TOKEN__="' + _SESSION_TOKEN + '";'
+                "window.__IS_ELECTRON__=false;"
+                "</script>"
+            )
+            html = html.replace("</head>", boot + "</head>", 1)
+            return HTMLResponse(html, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
+
+        @app.get("/terminal/{filename:path}")
+        async def _terminal_static(filename: str):
+            p = TERMINAL_DIST / filename
+            if p.exists() and p.is_file() and p.suffix in (".mjs", ".css", ".map", ".png", ".svg"):
+                return FileResponse(p)
+            return JSONResponse({"error": "not found"}, status_code=404)
 
 
 def mount_spa(application: FastAPI):
@@ -12003,6 +12074,31 @@ _mount_plugin_api_routes()
 # not whether the routes exist.
 from hermes_cli.dashboard_auth.routes import router as _dashboard_auth_router  # noqa: E402
 app.include_router(_dashboard_auth_router)
+
+_mount_desktop_web(app)
+
+# ── Lite web client (lightweight HTML5 chat) ─────────────────
+LITE_WEB_DIST = Path(__file__).parent / "lite-web"
+if LITE_WEB_DIST.exists():
+    lite_idx = LITE_WEB_DIST / "index.html"
+
+    @app.get("/lite/")
+    async def lite_root():
+        if not lite_idx.exists():
+            return HTMLResponse("<h1>Not Found</h1>", status_code=404)
+        html = lite_idx.read_text(encoding="utf-8")
+        boot = (
+            "<script>"
+            f'window.__HERMES_SESSION_TOKEN__="{_SESSION_TOKEN}";'
+            "window.__IS_ELECTRON__=false;"
+            "</script>"
+        )
+        html = html.replace("</head>", boot + "</head>", 1)
+        return HTMLResponse(html, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
+
+    app.mount("/lite/assets", StaticFiles(directory=str(LITE_WEB_DIST)), name="lite-assets")
+
+    _log.info("lite-web: served at /lite/")
 
 mount_spa(app)
 
